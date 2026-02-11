@@ -1,0 +1,4 @@
+.env
+monitoring.db
+.pytest_cache
+__pycache__
