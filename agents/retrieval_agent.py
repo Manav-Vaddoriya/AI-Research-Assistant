@@ -25,6 +25,8 @@ class RetrievalAgent:
         )
 
         formatted_results = []
+        min_score = min_score if min_score is not None else -1.0
+        
         for chunk,score in results:
             if score >= min_score:
                 document = {

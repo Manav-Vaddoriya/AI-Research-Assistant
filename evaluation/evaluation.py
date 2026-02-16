@@ -6,12 +6,17 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, asdict
 
-# Add project root to path
+# Add project root
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from orchestrator import Orchestrator
+from orchestrator import run as orchestrator_run
 from utils.groq_client import groq_client
 from config import config
+
+
+# =========================
+# RESULT STRUCTURE
+# =========================
 
 @dataclass
 class EvaluationResult:
@@ -37,7 +42,7 @@ class EvaluationResult:
 
 
 # =========================
-# Retrieval Metrics
+# RETRIEVAL METRICS
 # =========================
 
 class RetrievalMetrics:
@@ -64,36 +69,44 @@ class RetrievalMetrics:
 
     @staticmethod
     def ndcg_at_k(retrieved, expected, k):
+
         if not retrieved or not expected:
             return 0.0
 
         expected_set = set(expected)
-        dcg = 0.0
 
-        for i, pid in enumerate(retrieved[:k]):
-            if pid in expected_set:
-                dcg += 1 / math.log2(i + 2)
+        dcg = sum(
+            (1 / math.log2(i + 2))
+            for i, pid in enumerate(retrieved[:k])
+            if pid in expected_set
+        )
 
         ideal_hits = min(len(expected), k)
-        idcg = sum(1 / math.log2(i + 2) for i in range(ideal_hits))
+
+        idcg = sum(
+            1 / math.log2(i + 2)
+            for i in range(ideal_hits)
+        )
 
         return dcg / idcg if idcg > 0 else 0.0
 
     @staticmethod
     def context_precision(retrieved, expected):
+
         if not retrieved:
             return 0.0
+
         return len(set(retrieved) & set(expected)) / len(retrieved)
 
 
 # =========================
-# LLM-as-Judge
+# LLM JUDGE
 # =========================
 
 class LLMJudge:
 
-    FAITHFULNESS_PROMPT = """
-Evaluate whether the response is grounded in the provided evidence.
+    PROMPT = """
+Evaluate whether the response is grounded in evidence.
 
 RESPONSE:
 {response}
@@ -103,30 +116,33 @@ EVIDENCE:
 
 Return JSON:
 {{
-  "faithfulness_score": 0.0-1.0,
-  "hallucination_detected": true/false
+"faithfulness_score": 0.0,
+"hallucination_detected": false
 }}
 """
 
     @staticmethod
-    def evaluate_faithfulness(response: str, evidence: List[Dict]) -> Dict[str, Any]:
+    def evaluate_faithfulness(response, evidence):
+
         evidence_text = "\n".join(
-            e.get("text", "")[:400] for e in evidence[:5]
+            e.get("text", "")[:300]
+            for e in evidence[:5]
         )
 
-        prompt = LLMJudge.FAITHFULNESS_PROMPT.format(
-            response=response[:3000],
+        prompt = LLMJudge.PROMPT.format(
+            response=response[:2000],
             evidence=evidence_text
         )
 
         result = groq_client.complete_json(
             prompt=prompt,
             model=config.FAST_MODEL,
-            temperature=0.1,
-            max_tokens=512
+            temperature=0,
+            max_tokens=300
         )
 
         parsed = result.get("parsed", {}) or {}
+
         return {
             "faithfulness_score": parsed.get("faithfulness_score", 0.5),
             "hallucination_detected": parsed.get("hallucination_detected", False)
@@ -134,16 +150,15 @@ Return JSON:
 
 
 # =========================
-# Evaluation Runner
+# RUNNER
 # =========================
 
 class EvaluationRunner:
 
     def __init__(self):
-        self.orchestrator = Orchestrator()
+        self.orchestrator = orchestrator_run
         self.metrics = RetrievalMetrics()
         self.judge = LLMJudge()
-
         base = os.path.dirname(os.path.abspath(__file__))
 
         with open(os.path.join(base, "test_queries.json")) as f:
@@ -152,111 +167,130 @@ class EvaluationRunner:
         with open(os.path.join(base, "expected_papers.json")) as f:
             self.expected = json.load(f)
 
-    def run_single_query(self, query_data: Dict) -> EvaluationResult:
+
+    def run_single_query(self, query_data):
+
         query_id = query_data["query_id"]
         query = query_data["query"]
         expected_ids = self.expected.get(query_id, {}).get("expected_paper_ids", [])
         k = 5
 
         try:
-            result = self.orchestrator.run(
-                query=query,
-                papers_k=k,
-                chunks_top_n=10,
-                include_safety_check=True
-            )
 
-            if not result.get("success"):
-                raise RuntimeError(result.get("error", "Pipeline failed"))
-
-            retrieved_ids = [p["paper_id"] for p in result.get("papers", [])]
+            result = self.orchestrator(query)
+            retrieved_ids = [
+                p["paper_id"]
+                for p in result.get("papers", [])
+            ]
 
             recall = self.metrics.recall_at_k(retrieved_ids, expected_ids, k)
             precision_k = self.metrics.precision_at_k(retrieved_ids, expected_ids, k)
             mrr = self.metrics.mean_reciprocal_rank(retrieved_ids, expected_ids)
             ndcg = self.metrics.ndcg_at_k(retrieved_ids, expected_ids, k)
             context_prec = self.metrics.context_precision(retrieved_ids, expected_ids)
-
             faith = self.judge.evaluate_faithfulness(
                 result.get("response", ""),
-                []
+                result.get("reranked_chunks", [])
             )
 
             return EvaluationResult(
                 query_id=query_id,
                 query=query,
                 success=True,
+
                 papers_retrieved=retrieved_ids,
                 expected_papers=expected_ids,
+
                 recall_at_k=recall,
                 precision_at_k=precision_k,
                 mrr=mrr,
                 ndcg_at_k=ndcg,
                 context_precision=context_prec,
+
                 faithfulness_score=faith["faithfulness_score"],
                 hallucination_flag=faith["hallucination_detected"],
+
                 total_latency_ms=result["metrics"]["total_latency_ms"],
                 tokens_used=result["metrics"]["tokens_used"]
             )
 
         except Exception as e:
+
             return EvaluationResult(
                 query_id=query_id,
                 query=query,
                 success=False,
+
                 papers_retrieved=[],
                 expected_papers=expected_ids,
-                recall_at_k=0.0,
-                precision_at_k=0.0,
-                mrr=0.0,
-                ndcg_at_k=0.0,
-                context_precision=0.0,
-                faithfulness_score=0.0,
+
+                recall_at_k=0,
+                precision_at_k=0,
+                mrr=0,
+                ndcg_at_k=0,
+                context_precision=0,
+
+                faithfulness_score=0,
                 hallucination_flag=False,
-                total_latency_ms=0.0,
+
+                total_latency_ms=0,
                 tokens_used=0,
+
                 error=str(e)
             )
 
-    def run_all(self) -> Dict[str, Any]:
+
+    def run_all(self):
+
         results = [self.run_single_query(q) for q in self.test_queries]
         successful = [r for r in results if r.success]
-
+        denom = len(successful) if successful else 1
         aggregate = {
+
             "total_queries": len(results),
             "success_rate": len(successful) / len(results),
-            "avg_recall_at_k": sum(r.recall_at_k for r in successful) / len(successful),
-            "avg_precision_at_k": sum(r.precision_at_k for r in successful) / len(successful),
-            "avg_mrr": sum(r.mrr for r in successful) / len(successful),
-            "avg_ndcg_at_k": sum(r.ndcg_at_k for r in successful) / len(successful),
-            "avg_context_precision": sum(r.context_precision for r in successful) / len(successful),
-            "avg_faithfulness": sum(r.faithfulness_score for r in successful) / len(successful),
-            "hallucination_rate": sum(r.hallucination_flag for r in successful) / len(successful),
-            "avg_latency_ms": sum(r.total_latency_ms for r in successful) / len(successful),
-            "total_tokens_used": sum(r.tokens_used for r in results)
+            "avg_recall_at_k":
+                sum(r.recall_at_k for r in successful) / denom,
+            "avg_precision_at_k":
+                sum(r.precision_at_k for r in successful) / denom,
+            "avg_mrr":
+                sum(r.mrr for r in successful) / denom,
+            "avg_ndcg_at_k":
+                sum(r.ndcg_at_k for r in successful) / denom,
+            "avg_context_precision":
+                sum(r.context_precision for r in successful) / denom,
+            "avg_faithfulness":
+                sum(r.faithfulness_score for r in successful) / denom,
+            "hallucination_rate":
+                sum(r.hallucination_flag for r in successful) / denom,
+            "avg_latency_ms":
+                sum(r.total_latency_ms for r in successful) / denom,
+            "total_tokens_used":
+                sum(r.tokens_used for r in results)
         }
 
         return {
             "timestamp": datetime.now().isoformat(),
             "aggregate_metrics": aggregate,
-            "individual_results": [asdict(r) for r in results]
+            "individual_results":
+                [asdict(r) for r in results]
         }
 
 
 # =========================
-# CLI ENTRY
+# ENTRY
 # =========================
 
 if __name__ == "__main__":
     runner = EvaluationRunner()
     results = runner.run_all()
 
-    print("\n========== EVALUATION SUMMARY ==========")
+    print("\n========== EVALUATION SUMMARY ==========\n")
     for k, v in results["aggregate_metrics"].items():
         print(f"{k}: {v}")
 
-    out_file = f"eval_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-    with open(out_file, "w") as f:
+    filename = f"eval_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    with open(filename, "w") as f:
         json.dump(results, f, indent=2)
 
-    print(f"\nResults saved to {out_file}")
+    print(f"\nSaved to {filename}")

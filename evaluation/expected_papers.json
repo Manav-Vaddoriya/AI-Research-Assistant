@@ -1,0 +1,19 @@
+{
+    "q1": {
+        "expected_paper_ids": [
+            "2010.11929",
+            "2103.14030",
+            "2106.04803"
+        ],
+        "expected_sections": [
+            "methods",
+            "experiments"
+        ],
+        "keywords": [
+            "vision transformer",
+            "ViT",
+            "attention",
+            "CNN"
+        ]
+    }
+}

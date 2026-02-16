@@ -1,0 +1,8 @@
+[
+    {
+        "query_id": "q1",
+        "query": "What are the key architectural innovations in Vision Transformers compared to CNNs?",
+        "domain": "computer_vision",
+        "complexity": "multi_paper"
+    }
+]

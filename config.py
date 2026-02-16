@@ -44,6 +44,10 @@ class Config:
         return os.getenv("REASONING_MODEL", "llama-3.3-70b-versatile")
     
     @property
+    def OVERLAP(self) -> int:
+        return self.CHUNK_OVERLAP
+    
+    @property
     def DEV_MODE(self) -> bool:
         return os.getenv("DEV_MODE", "false").lower() == "true"
     

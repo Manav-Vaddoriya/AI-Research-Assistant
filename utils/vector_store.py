@@ -33,7 +33,7 @@ class VectorStore:
         # initialize the index if required
         if self.is_initialized == False:
             dim = embeddings.shape[1]
-            self.index = faiss.IndexFlatL2(dim)
+            self.index = faiss.IndexFlatIP(dim)
             self.is_initialized = True
         
         st_idx = len(self.chunks)
